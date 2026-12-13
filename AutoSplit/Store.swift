@@ -498,7 +498,7 @@ final class ScannerStore:ObservableObject {
             }
         }
     }
-    func export(_ ids:Set<UUID>,task:String?=nil,compression:PDFCompression = .original,
+    func export(_ ids:Set<UUID>,compression:PDFCompression = .original,
                 archive: Bool = false, batchName: String? = nil) async {
         guard !busy, savingPhotos == 0 else { return }
         for id in ids {await ensureOrientation(id)}
@@ -578,22 +578,10 @@ final class ScannerStore:ObservableObject {
                     } catch { context.closePDF();throw error }
                     urls.append(url)
                 }
-                var taskURL: URL?
-                if let task {
-                    let url = folder.appendingPathComponent("Завдання_для_ChatGPT.txt")
-                    let manifest = zip(urls, selected).map { file, document in
-                        "• \(file.lastPathComponent): \(document.pages.count) стор."
-                    }.joined(separator: "\n")
-                    try (task + "\n\nДокументи:\n" + manifest).write(to: url, atomically: true, encoding: .utf8)
-                    taskURL = url
-                }
                 if archive {
                     let pdfs = urls
-                    urls = try ExportArchive.makeParts(pdfs, task: taskURL, in: folder, name: batch)
+                    urls = try ExportArchive.makeParts(pdfs, in: folder, name: batch)
                     for pdf in pdfs { try manager.removeItem(at: pdf) }
-                    if let taskURL { try manager.removeItem(at: taskURL) }
-                } else if let taskURL {
-                    urls.append(taskURL)
                 }
                 let destination = exports.appendingPathComponent(batch + "_" + String(token.prefix(8)), isDirectory: true)
                 try manager.moveItem(at: folder, to: destination)

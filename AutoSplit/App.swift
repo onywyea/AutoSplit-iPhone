@@ -58,7 +58,6 @@ struct LibraryView:View {
     private struct ExportRequest: Identifiable {
         let id = UUID()
         let ids: Set<UUID>
-        let chat: Bool
         let folderName: String?
     }
     @State private var exportRequest: ExportRequest?
@@ -104,11 +103,7 @@ struct LibraryView:View {
         libraryScreen
             .fileImporter(isPresented:$importing,allowedContentTypes:[.pdf,.image],allowsMultipleSelection:true, onCompletion:importResult)
             .sheet(item: $exportRequest) { request in
-                if request.chat {
-                    HandoffView(ids: request.ids, batchName: request.folderName)
-                } else {
-                    PDFExportSheet(ids: request.ids, batchName: request.folderName)
-                }
+                PDFExportSheet(ids: request.ids, batchName: request.folderName)
             }
             .sheet(item:$moveRequest) {request in FolderPicker(request:request,onMoved:{selected=[];selecting=false})}
             .sheet(isPresented:$managingFolders) {FolderManager()}
@@ -317,22 +312,17 @@ struct LibraryView:View {
     }
     private func folderActions(_ folder: ScanFolder) -> some View {
         let ids = Set(store.documents.filter { $0.folderID == folder.id && !$0.pages.isEmpty }.map(\.id))
-        return Menu {
-            Button { presentExport(ids, chat: false, folderName: folder.name) } label: {
-                Label("Експорт і стиснення PDF", systemImage: "doc.zipper")
-            }
-            Button { presentExport(ids, chat: true, folderName: folder.name) } label: {
-                Label("Завдання для ChatGPT", systemImage: "sparkles")
-            }
+        return Button {
+            presentExport(ids, folderName: folder.name)
         } label: {
             Label("Уся папка · \(ids.count)", systemImage: "folder.badge.gearshape")
                 .font(.subheadline.weight(.semibold)).frame(minHeight: 44)
         }.disabled(ids.isEmpty || store.busy || store.savingPhotos > 0)
     }
 
-    private func presentExport(_ ids: Set<UUID>, chat: Bool, folderName: String? = nil) {
+    private func presentExport(_ ids: Set<UUID>, folderName: String? = nil) {
         guard !ids.isEmpty, !store.busy, store.savingPhotos == 0 else { return }
-        exportRequest = ExportRequest(ids: ids, chat: chat, folderName: folderName)
+        exportRequest = ExportRequest(ids: ids, folderName: folderName)
     }
 
     @ViewBuilder private var documentSection:some View {
@@ -357,8 +347,7 @@ struct LibraryView:View {
     @ViewBuilder private func documentMenu(_ document:ScanDocument)->some View {
         Button {beginMove([document.id])} label:{Label("Перемістити в папку",systemImage:"folder")}
         Button {renaming=document} label:{Label("Перейменувати",systemImage:"pencil")}
-        Button {presentExport([document.id], chat: false)} label:{Label("Експорт / стиснення PDF",systemImage:"square.and.arrow.up")}
-        Button {presentExport([document.id], chat: true)} label:{Label("Завдання для ChatGPT",systemImage:"sparkles")}
+        Button {presentExport([document.id])} label:{Label("Експорт / стиснення PDF",systemImage:"square.and.arrow.up")}
         Button(role:.destructive) {selected=[document.id];deleting=true} label:{Label("Видалити скан",systemImage:"trash")}
     }
     @ToolbarContentBuilder private var libraryToolbar:some ToolbarContent {
@@ -440,10 +429,9 @@ struct LibraryView:View {
             Button(role:.destructive) {deleting=true} label:{Label("Видалити",systemImage:"trash").foregroundStyle(.red)}.scanSecondaryButton()
             Spacer(minLength:0)
             Button {beginMove(visibleSelection)} label:{Label("У папку (\(visibleSelection.count))",systemImage:"folder")}.scanSecondaryButton()
-            Menu {
-                Button {presentExport(visibleSelection, chat: false)} label:{Label("Експорт / стиснення PDF",systemImage:"doc.zipper")}
-                Button {presentExport(visibleSelection, chat: true)} label:{Label("Завдання для ChatGPT",systemImage:"sparkles")}
-            } label:{Label("Дії",systemImage:"ellipsis.circle").font(.subheadline.weight(.semibold))}.scanSecondaryButton()
+            Button {presentExport(visibleSelection)} label:{
+                Image(systemName:"doc.zipper").frame(minWidth:28,minHeight:44)
+            }.scanSecondaryButton().accessibilityLabel("Експорт / стиснення PDF")
         }.disabled(visibleSelection.isEmpty || store.busy || store.savingPhotos>0)
     }
 

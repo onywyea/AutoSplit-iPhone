@@ -17,7 +17,6 @@ struct DocumentView:View {
     @State private var exporting=false
     @State private var quickSharing=false
     @State private var naming=false
-    @State private var handoff=false
     @State private var styling=false
     @State private var originals=false
     @State private var deletingDocument=false
@@ -78,7 +77,6 @@ struct DocumentView:View {
             .sheet(isPresented:$quickSharing) {ShareSheet(urls:store.shareURLs)}
             .sheet(isPresented:$naming) {NameSheet(documentID:documentID)}
             .sheet(isPresented:$styling) {DocumentStyleSheet(documentID:documentID,pageIDs:styleTargets)}
-            .sheet(isPresented:$handoff) {HandoffView(ids:[documentID])}
             .sheet(isPresented:$originals) {OriginalsExportSheet(documentID:documentID)}
             .sheet(isPresented:$splitNaming,onDismiss:splitSheetDismissed) {splitSheet}
     }
@@ -457,7 +455,6 @@ struct DocumentView:View {
             Button(ordering ? "Завершити порядок":"Змінити порядок",systemImage:"arrow.up.arrow.down") {ordering.toggle();selecting=false;splitting=false;selected=[]}
             Button {naming=true} label:{Label("Перейменувати",systemImage:"pencil")}
             Button {Task{await store.analyze(documentID,force:true)}} label:{Label("Оновити розпізнавання",systemImage:"text.viewfinder")}
-            Button {handoff=true} label:{Label("Підготувати для ChatGPT",systemImage:"sparkles")}
             Button("Експорт оригіналів фото") {originals=true}
             Button("Обробити краї всіх сторінок") {Task{await store.ensureEdgeProcessing(documentID,force:true)}}
             Button("Відновити з оригіналів") {Task{await store.rebuildSafely(documentID)}}

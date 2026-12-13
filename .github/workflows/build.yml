@@ -82,7 +82,7 @@ jobs:
           with zipfile.ZipFile(path) as z:
               assert z.testzip() is None
               assert z.read('Тест_ПКМУ975.pdf') == b'%PDF-fixture'
-              assert z.read('Завдання.txt').decode() == 'КОМПЛЕКТ-975'
+              assert z.namelist() == ['Тест_ПКМУ975.pdf']
           PYCODE
       - name: Generate Xcode project
         timeout-minutes: 3
@@ -111,7 +111,7 @@ jobs:
           assert info['LSSupportsOpeningDocumentsInPlace'] is True
           assert info['CFBundleIdentifier'] == 'ua.autosplit.scanner'
           assert info['CFBundleShortVersionString'] == '0.4.29'
-          assert info['CFBundleVersion'] == '51'
+          assert info['CFBundleVersion'] == '52'
           icons = info['CFBundleIcons']
           print('Compiled app icons:', icons)
           assert icons['CFBundlePrimaryIcon']['CFBundleIconName'] == 'ScanFlowAmber'
@@ -124,7 +124,7 @@ jobs:
           zip -qr ScanFlow-0.4.29.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: ScanFlow-0.4.29-build51
+          name: ScanFlow-0.4.29-build52
           path: ScanFlow-0.4.29.ipa
           retention-days: 7
 

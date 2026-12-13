@@ -20,9 +20,8 @@ enum ExportArchive {
         return result.isEmpty ? "Скан" : result
     }
 
-    static func makeParts(_ pdfs: [URL], task: URL?, in folder: URL, name: String) throws -> [URL] {
-        let taskSize = try task.map(size) ?? 0
-        let budget = partLimit - taskSize - 16_384
+    static func makeParts(_ pdfs: [URL], in folder: URL, name: String) throws -> [URL] {
+        let budget = partLimit - 16_384
         var groups: [[URL]] = []
         var group: [URL] = []
         var used: Int64 = 0
@@ -44,7 +43,7 @@ enum ExportArchive {
         return try groups.enumerated().map { index, files in
             let suffix = groups.count == 1 ? "" : "_\(index + 1)-з-\(groups.count)"
             let zip = folder.appendingPathComponent(name + suffix + ".zip")
-            try write(files + (task.map { [$0] } ?? []), to: zip)
+            try write(files, to: zip)
             return zip
         }
     }
