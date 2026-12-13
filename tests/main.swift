@@ -674,3 +674,61 @@ check(ScanPagePartition.uniqueTitles(["Мати"],occupied:["МАТИ"])==nil,"r
 check(ScanPagePartition.uniqueTitles(["Назва/1","Назва_1"],occupied:[])==nil,"reject names with same export filename")
 check(ScanPagePartition.uniqueTitles([" "],occupied:[])==nil,"reject empty part name")
 print("Multi-part split checks passed")
+
+// Exercise the same split transaction and protected catalog used by the app.
+func catalogChecks() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let library = ScanCatalog(directory: dir)
+    let first = try library.open()
+    check(first.documents.isEmpty && first.folders.isEmpty, "first run is not an error")
+    let folder = ScanFolder(name: "Тести")
+    var document = ScanDocument(title: "Тест_ПКМУ168", folderID: folder.id)
+    let pdf = UUID().uuidString + ".pdf"
+    for i in 0..<10 {
+        let name = UUID().uuidString + ".jpg"
+        var page = Leaf(original: name, output: name)
+        page.originalPDF = pdf; page.originalPDFPage = i
+        page.text = "OCR \(i)"; page.manualTurns = i % 4
+        document.pages.append(page)
+    }
+    try library.saveFolders([folder])
+    try library.save([document])
+    let ids = document.pages.map(\.id)
+    let titles = [document.title, document.title + "_дружина", "Додаток"]
+    let result = try library.splitAtBoundaries(documents: [document], id: document.id, expectedPages: ids,
+                                              boundaries: [7, 3], titles: titles)
+    let restored = try library.open()
+    let pages = restored.documents.flatMap(\.pages)
+    check(result.ids == restored.documents.map(\.id) && result.ids.first == document.id, "split IDs survive reopening")
+    check(Set(result.ids).count == 3 && restored.documents.map(\.title) == titles, "three unique named parts")
+    check(restored.folders.first?.id == folder.id && restored.documents.allSatisfy { $0.folderID == folder.id }, "split in same folder")
+    check(restored.documents.map { $0.pages.count } == [3, 4, 3], "both boundaries honored")
+    check(pages.map(\.id) == ids && pages.map(\.original) == document.pages.map(\.original), "no missing or duplicated originals")
+    check(pages.map(\.manualTurns) == document.pages.map(\.manualTurns) && pages.map(\.text) == document.pages.map(\.text), "manual edits and OCR preserved")
+    check(pages.allSatisfy { $0.originalPDF == pdf } && pages.compactMap(\.originalPDFPage) == Array(0..<10), "lossless export references preserved")
+    let documentsURL = dir.appendingPathComponent("documents.json")
+    let foldersURL = dir.appendingPathComponent("folders.json")
+    let good = try Data(contentsOf: documentsURL)
+    let stale = try? library.splitAtBoundaries(documents: restored.documents, id: document.id, expectedPages: ids,
+                                                boundaries: [1, 2], titles: titles)
+    check(stale == nil && (try? Data(contentsOf: documentsURL)) == good, "stale selection cannot change index")
+    var invalid = document
+    invalid.preferredSharpness = .nan
+    check((try? library.save([invalid])) == nil && (try? Data(contentsOf: documentsURL)) == good, "encoding failure retains prior index")
+    for file in [documentsURL, foldersURL] {
+        let original = try Data(contentsOf: file)
+        let malformed = Data("{".utf8)
+        try malformed.write(to: file)
+        check((try? library.open()) == nil && !library.isOpen, "failed open closes both indexes")
+        check((try? library.save([])) == nil && (try? library.saveFolders([])) == nil, "failed open blocks all catalog writes")
+        check((try? Data(contentsOf: file)) == malformed, "unreadable index preserved")
+        try original.write(to: file)
+        let reopened = try library.open()
+        check(reopened.documents.map(\.id) == result.ids, "retry reopens the same scans")
+    }
+    check(ScanCatalog.isManagedMedia(pdf) && ScanCatalog.isManagedMedia(pages[0].original), "recognize generated images and PDFs")
+    check(["", ".", "..", "documents.json", "folders.json", "../" + pdf, "anything.jpg"].allSatisfy { !ScanCatalog.isManagedMedia($0) }, "cannot remove the library via a corrupt media reference")
+}
+try catalogChecks()
+print("All \(passed) scanner checks passed, including persisted multi-split and failed-load recovery")

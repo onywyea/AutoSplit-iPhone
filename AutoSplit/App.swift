@@ -23,6 +23,23 @@ struct ScanFlowApp:App {
         }
     }
     @ViewBuilder private var appRoot: some View {
+        if let failure = store.openFailure {
+            ContentUnavailableView {
+                Label("Бібліотека тимчасово недоступна", systemImage: "lock.doc")
+            } description: {
+                Text("Запис призупинено, щоб зберегти скани. Розблокуйте iPhone і повторіть спробу.\n\n" + failure)
+            } actions: {
+                Button("Повторити спробу") { store.openLibrary() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+                store.openLibrary()
+            }
+        } else {
+            libraryRoot
+        }
+    }
+
+    @ViewBuilder private var libraryRoot: some View {
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("--preview-icons") {
             NavigationStack { AppIconPicker() }
@@ -259,7 +276,7 @@ struct LibraryView:View {
 
     private func startScan() {
         guard !store.busy, store.savingPhotos == 0 else { return }
-        let id = store.newDocument(folderID: scanFolder)
+        guard let id = store.newDocument(folderID: scanFolder) else {return}
         newCapture = id
         path.append(id)
     }
@@ -398,8 +415,9 @@ struct LibraryView:View {
         switch result {
         case .success(let urls):
             guard !urls.isEmpty else {return}
-            let id=store.newDocument(folderID: scanFolder);path.append(id)
-            Task {await store.importFiles(urls,to:id);await store.analyze(id)}
+            guard let id=store.newDocument(folderID: scanFolder) else {return}
+            path.append(id)
+            Task {if await store.importFiles(urls,to:id) {await store.analyze(id)}}
         case .failure(let error):store.error=error.localizedDescription
         }
     }

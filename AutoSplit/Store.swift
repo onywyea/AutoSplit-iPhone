@@ -11,21 +11,48 @@ final class ScannerStore:ObservableObject {
     @Published var error:String?
     @Published var shareURLs:[URL]=[]
     @Published var exportSummary=""
-    private var stopped=false
-    init() { do { documents=try Disk.load();folders=try Disk.loadFolders()
+    private(set) var stopped=false
+    private let catalog = ScanCatalog(directory: Disk.root)
+    @Published private(set) var openFailure: String?
+
+    init() { openLibrary() }
+
+    func openLibrary() {
+        guard !catalog.isOpen else { return }
+        guard UIApplication.shared.isProtectedDataAvailable else {
+            openFailure = "Захищені файли недоступні."
+            return
+        }
+        do {
+            let library = try catalog.open()
+            documents = library.documents
+            folders = library.folders
+            openFailure = nil
+        } catch {
+            openFailure = error.localizedDescription
+            return
+        }
         var recolored=false
         for i in folders.indices where FolderColor(rawValue:folders[i].colorID ?? "")==nil {
             folders[i].colorID=FolderColor.next(used:folders.compactMap(\.colorID)).rawValue;recolored=true
         }
-        if recolored {try Disk.saveFolders(folders)}
+        if recolored {
+            do { try catalog.saveFolders(folders) }
+            catch { self.error = error.localizedDescription }
+        }
         for i in documents.indices where !documents[i].nameConfirmed && NameFinder.plausiblePerson(documents[i].title) {
             documents[i].personName=documents[i].title
             documents[i].title=ScanNaming.compose(documents[i].title,suffix:documents[i].nameSuffix ?? "")
-        } } catch { self.error="Не вдалося відкрити список сканів: \(error.localizedDescription)" } }
+        }
+    }
     func document(_ id:UUID)->ScanDocument? { documents.first{$0.id==id} }
     func index(_ id:UUID)->Int? { documents.firstIndex{$0.id==id} }
-    func save() { do { try Disk.save(documents) } catch { self.error=error.localizedDescription } }
-    func newDocument(folderID:UUID?=nil)->UUID {
+    func save() {
+        do { try catalog.save(documents) }
+        catch { self.error=error.localizedDescription }
+    }
+    func newDocument(folderID:UUID?=nil)->UUID? {
+        guard !busy, savingPhotos == 0, catalog.isOpen else { return nil }
         var doc=ScanDocument();doc.folderID=folderID
         if let folderID, let folder = folders.first(where: { $0.id == folderID }) {
             switch folder.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -38,7 +65,12 @@ final class ScannerStore:ObservableObject {
         if let previous=previousSubject(before:doc.created,excluding:doc.id) {
             doc.previousPersonName=previous.name;doc.previousNameSourceTitle=previous.sourceTitle
         }
-        documents.insert(doc,at:0);save();return doc.id
+        var updated=documents
+        updated.insert(doc,at:0)
+        do { try catalog.save(updated) }
+        catch { self.error=error.localizedDescription;return nil }
+        documents=updated
+        return doc.id
     }
     private func previousSubject(before:Date,excluding:UUID)->ScanNameSuggestion? {
         let entries=documents.map {doc -> ScanNameHistoryItem in
@@ -58,8 +90,14 @@ final class ScannerStore:ObservableObject {
     }
     func folderCount(_ id:UUID?)->Int {documents.filter{$0.folderID==id}.count}
     func cancel() { stopped=true; status="Зупинка після поточної сторінки…" }
-    func addImage(_ image:UIImage,to id:UUID,sourceKind:String="image",prepare:Bool=false,pdfFile:String?=nil,pdfPage:Int?=nil,encodedOriginal:Data?=nil) async {
-        guard index(id) != nil else { return }
+    func beginImport(_ id:UUID) -> Bool {
+        guard !busy,savingPhotos == 0,index(id) != nil else { return false }
+        busy=true; stopped=false; error=nil
+        return true
+    }
+    @discardableResult
+    func addImage(_ image:UIImage,to id:UUID,sourceKind:String="image",prepare:Bool=false,pdfFile:String?=nil,pdfPage:Int?=nil,encodedOriginal:Data?=nil) async -> Bool {
+        guard index(id) != nil else { return false }
         savingPhotos += 1
         defer { savingPhotos -= 1 }
         do {
@@ -71,7 +109,7 @@ final class ScannerStore:ObservableObject {
                     return try Disk.writeImage(Imaging.resized(image,limit:sourceKind=="camera" ? 8192:4096))
                 }
             }.value
-            guard let i=index(id) else { return }
+            guard let i=index(id) else { return false }
             var leaf=Leaf(original:name,output:name)
             leaf.sourceKind=sourceKind;leaf.originalPDF=pdfFile;leaf.originalPDFPage=pdfPage
             leaf.finish=documents[i].preferredFinish ?? (sourceKind == "pdf" ? .natural : .white)
@@ -82,62 +120,68 @@ final class ScannerStore:ObservableObject {
             shareURLs=[];exportSummary=""
             if sourceKind=="pdf" {leaf.quad = .full;leaf.cropVerified=true}
             if prepare {leaf.note="Визначення меж аркуша…"}
-            documents[i].pages.append(leaf);save()
+            // Stop a batch on the first failed write; never silently skip a page.
+            do {
+                var updated=documents
+                updated[i].pages.append(leaf)
+                try catalog.save(updated)
+                documents=updated
+            }
             if prepare {
                 let snapshot=leaf
                 let preview=try await Task.detached(priority:.userInitiated) {try autoreleasepool {try Imaging.prepareCapture(snapshot)}}.value
                 let output=try await Task.detached {try Disk.writeImage(preview.image)}.value
                 if let d=index(id),let p=documents[d].pages.firstIndex(where:{$0.id==snapshot.id}) {
-                    documents[d].pages[p].output=output;documents[d].pages[p].quad=preview.quad
-                    documents[d].pages[p].cropVerified=preview.verified;documents[d].pages[p].edgeRepairCount=preview.edgeRepairCount;documents[d].pages[p].edgeRevision=17
-                    documents[d].pages[p].note=preview.verified ? "Межі знайдено. Розпізнавання після завершення зйомки":"Межі не знайдено — вкажіть кути або перезніміть ближче"
-                    documents[d].pages[p].note += " · "+(preview.edgeRepairCount>0 ? "Край оброблено":"Край перевірено — без змін")
-                    save()
+                    // The raw page is already durable if preparing the preview fails.
+                    var updated=documents
+                    updated[d].pages[p].output=output;updated[d].pages[p].quad=preview.quad
+                    updated[d].pages[p].cropVerified=preview.verified;updated[d].pages[p].edgeRepairCount=preview.edgeRepairCount;updated[d].pages[p].edgeRevision=17
+                    updated[d].pages[p].note=preview.verified ? "Межі знайдено. Розпізнавання після завершення зйомки":"Межі не знайдено — вкажіть кути або перезніміть ближче"
+                    updated[d].pages[p].note += " · "+(preview.edgeRepairCount>0 ? "Край оброблено":"Край перевірено — без змін")
+                    try catalog.save(updated)
+                    documents=updated
                 }
             }
-        } catch { self.error=error.localizedDescription }
+            return true
+        } catch { self.error=error.localizedDescription;return false }
     }
-    func importFiles(_ urls:[URL],to id:UUID) async {
-        guard !busy else { return }; busy=true; stopped=false
-        defer { busy=false; save() }
+    func importFiles(_ urls:[URL],to id:UUID) async -> Bool {
+        guard beginImport(id) else {return false}
+        defer {busy=false}
         for url in urls {
-            if stopped { break }
+            if stopped {return false}
             let access=url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             do {
                 if url.pathExtension.lowercased()=="pdf" {
                     let sourceName=UUID().uuidString+".pdf"
-                    let pageCount=try await Task.detached(priority:.userInitiated) { () throws -> Int in
-                        guard let pdf=PDFDocument(url:url),!pdf.isLocked else {throw ScanError.message("PDF недоступний або захищений паролем")}
-                        try FileManager.default.copyItem(at:url,to:Disk.url(sourceName))
-                        try FileManager.default.setAttributes([.protectionKey:FileProtectionType.complete],ofItemAtPath:Disk.url(sourceName).path)
-                        return pdf.pageCount
+                    let source=try await Task.detached(priority:.userInitiated) {
+                        try ImportPDF(source:url,destination:Disk.url(sourceName))
                     }.value
-                    for p in 0..<pageCount {
-                        if stopped { break }
-                        status="Імпорт \(p+1)/\(pageCount)"
-                        let image=try await Task.detached(priority:.userInitiated) { () throws -> UIImage in
-                            try autoreleasepool {
-                                guard let pdf=PDFDocument(url:Disk.url(sourceName)),let page=pdf.page(at:p) else {throw ScanError.message("Не вдалося відкрити сторінку PDF")}
-                                let box=page.bounds(for:.mediaBox),scale=min(4,2800/max(box.width,box.height))
-                                return page.thumbnail(of:CGSize(width:box.width*scale,height:box.height*scale),for:.mediaBox)
-                            }
-                        }.value
-                        await addImage(image,to:id,sourceKind:"pdf",pdfFile:sourceName,pdfPage:p)
+                    for p in 0..<source.pageCount {
+                        if stopped { return false }
+                        status="Імпорт \(p+1)/\(source.pageCount)"
+                        let image=try await source.thumbnail(at:p)
+                        guard await addImage(image,to:id,sourceKind:"pdf",pdfFile:sourceName,pdfPage:p) else {
+                            let reason=self.error ?? "Скан недоступний"
+                            self.error="Імпорт зупинено на сторінці \(p+1) з \(source.pageCount). "+reason
+                            return false
+                        }
                     }
                 } else {
-                    let image=try await Task.detached(priority:.userInitiated) { () throws -> UIImage in
-                        guard let image=UIImage(contentsOfFile:url.path) else {throw ScanError.message("Не вдалося відкрити фото")}
-                        return Imaging.resized(image,limit:4096)
-                    }.value
-                    await addImage(image,to:id)
+                    // addImage performs the one required resize off the main thread.
+                    guard let image=await Task.detached(priority:.userInitiated,operation:{
+                        UIImage(contentsOfFile:url.path)
+                    }).value else {throw ScanError.message("Не вдалося відкрити фото")}
+                    guard await addImage(image,to:id) else {return false}
                 }
-            } catch { self.error=error.localizedDescription; break }
+            } catch { self.error=error.localizedDescription;return false }
         }
+        return !stopped
     }
     func analyze(_ id:UUID,only pageID:UUID?=nil,force:Bool=false) async {
         guard !busy,let doc=document(id) else { return }; busy=true; stopped=false
-        defer { busy=false; save() }
+        defer { busy=false }
         let pending=doc.pages.filter { pageID == nil ? (force || !$0.ocrReady) : $0.id==pageID }
         for (position,leaf) in pending.enumerated() {
             if stopped { break }
@@ -295,19 +339,19 @@ final class ScannerStore:ObservableObject {
         guard !busy,savingPhotos==0,!name.isEmpty else{return nil}
         let color=FolderColor(rawValue:colorID ?? "") ?? FolderColor.next(used:folders.compactMap(\.colorID))
         let folder=ScanFolder(name:name,colorID:color.rawValue)
-        do {try Disk.saveFolders(folders+[folder]);folders.append(folder);return folder.id}
+        do {try catalog.saveFolders(folders+[folder]);folders.append(folder);return folder.id}
         catch {self.error=error.localizedDescription;return nil}
     }
     func renameFolder(_ id:UUID,_ name:String) {
         guard !busy,savingPhotos==0,let i=folders.firstIndex(where:{$0.id==id}) else{return}
         let name=name.trimmingCharacters(in:.whitespacesAndNewlines);guard !name.isEmpty else{return}
         var updated=folders;updated[i].name=name
-        do {try Disk.saveFolders(updated);folders=updated}catch{self.error=error.localizedDescription}
+        do {try catalog.saveFolders(updated);folders=updated}catch{self.error=error.localizedDescription}
     }
     func setFolderColor(_ id:UUID,_ color:FolderColor) {
         guard !busy,savingPhotos==0,let i=folders.firstIndex(where:{$0.id==id}) else {return}
         var updated=folders;updated[i].colorID=color.rawValue
-        do {try Disk.saveFolders(updated);folders=updated}catch{self.error=error.localizedDescription}
+        do {try catalog.saveFolders(updated);folders=updated}catch{self.error=error.localizedDescription}
     }
     func prepareMove(_ ids:Set<UUID>)->ScanMoveRequest? {
         guard !busy,savingPhotos==0 else {error="Дочекайтеся завершення обробки сторінок.";return nil}
@@ -324,7 +368,7 @@ final class ScannerStore:ObservableObject {
             var updated=documents
             for i in updated.indices where request.ids.contains(updated[i].id) {updated[i].folderID=targets[updated[i].id]?.folderID}
             let changed=zip(documents,updated).filter{pair in pair.0.folderID != pair.1.folderID}.count
-            try Disk.save(updated)
+            try catalog.save(updated)
             documents=updated;error=nil;status=changed>0 ? "Переміщено сканів: \(changed)":"Вибрані скани вже в цій папці"
             return true
         } catch {self.error=error.localizedDescription;return false}
@@ -335,8 +379,8 @@ final class ScannerStore:ObservableObject {
         for i in updatedDocuments.indices where updatedDocuments[i].folderID==id {updatedDocuments[i].folderID=nil}
         let updatedFolders=folders.filter{$0.id != id}
         do {
-            try Disk.save(updatedDocuments);documents=updatedDocuments
-            try Disk.saveFolders(updatedFolders);folders=updatedFolders
+            try catalog.save(updatedDocuments);documents=updatedDocuments
+            try catalog.saveFolders(updatedFolders);folders=updatedFolders
         }catch{self.error=error.localizedDescription}
     }
     @discardableResult
@@ -355,17 +399,18 @@ final class ScannerStore:ObservableObject {
             else {edited.text=previous.text;edited.ocrReady=previous.ocrReady}
             edited.note=geometryChanged ? "Зміни збережено — оновлення тексту після закриття":"Вигляд збережено"
             documents[index].pages[p]=edited
-            if geometryChanged {documents[index].candidates=[]} else {refreshNames(id)}
-            shareURLs=[];exportSummary="";save();return error==nil
+            if geometryChanged {documents[index].candidates=[];save()} else {refreshNames(id)}
+            shareURLs=[];exportSummary="";return error==nil
         } catch {self.error=error.localizedDescription;return false}
     }
     func updatePage(_ doc:UUID,_ leaf:Leaf) async {
-        guard !busy,let i=index(doc),let p=documents[i].pages.firstIndex(where:{$0.id==leaf.id}) else{return}
+        guard !busy, savingPhotos == 0, document(doc)?.pages.contains(where: { $0.id == leaf.id }) == true else { return }
         busy=true;error=nil; status="Оновлення сторінки…"; defer{busy=false}
         do {
             let result=try await Task.detached {try autoreleasepool {try Imaging.renderWithEdgeReport(leaf)}}.value
             let name=try await Task.detached {try Disk.writeImage(result.image)}.value
             var edited=leaf;edited.reviewed=nil;edited.edgeRepairCount=result.changed;edited.edgeRevision=17;if edited.manualCrop==true {edited.cropVerified=true}; edited.output=name; edited.text=""; edited.ocrReady=false; edited.note="Зміни збережено — оновіть розпізнавання"
+            guard let i=index(doc),let p=documents[i].pages.firstIndex(where:{$0.id==leaf.id}) else{return}
             documents[i].pages[p]=edited; documents[i].candidates=[];shareURLs=[];exportSummary="";save()
         } catch { self.error=error.localizedDescription }
     }
@@ -374,7 +419,7 @@ final class ScannerStore:ObservableObject {
         documents[i].pages.removeAll{$0.id==leaf}
         // A prepared PDF must not keep a page removed from the current scan.
         shareURLs=[];exportSummary=""
-        refreshNames(doc); save()
+        refreshNames(doc)
     }
     @discardableResult
     func confirmReview(_ id:UUID,pageID:UUID)->Bool {
@@ -388,7 +433,7 @@ final class ScannerStore:ObservableObject {
         guard !busy,savingPhotos==0,let i=index(id) else {return []}
         let removed:[(Int,Leaf)]=documents[i].pages.enumerated().compactMap {position,page in ids.contains(page.id) ? (position,page):nil}
         documents[i].pages.removeAll {ids.contains($0.id)}
-        shareURLs=[];exportSummary="";refreshNames(id);save()
+        shareURLs=[];exportSummary="";refreshNames(id)
         return removed
     }
     func restorePages(_ id:UUID,removed:[(Int,Leaf)]) {
@@ -398,7 +443,7 @@ final class ScannerStore:ObservableObject {
                 documents[i].pages.insert(page,at:min(position,documents[i].pages.count))
             }
         }
-        shareURLs=[];exportSummary="";refreshNames(id);save()
+        shareURLs=[];exportSummary="";refreshNames(id)
     }
     @discardableResult
     func splitPages(_ id:UUID,ids:Set<UUID>,suffix:String)->UUID? {
@@ -431,7 +476,7 @@ final class ScannerStore:ObservableObject {
         updated[i].nameConfirmed=true
         updated[i].candidates=NameFinder.candidates(parts.remaining.map(\.text).joined(separator:"\n"))
         updated.insert(child,at:0)
-        do {try Disk.save(updated)}
+        do {try catalog.save(updated)}
         catch {self.error=error.localizedDescription;return nil}
         documents=updated
         shareURLs=[];exportSummary=""
@@ -440,47 +485,15 @@ final class ScannerStore:ObservableObject {
     @discardableResult
     func splitAtBoundaries(_ id:UUID,expectedPages:[UUID],boundaries:Set<Int>,titles:[String])->[UUID]? {
         error=nil
-        guard !busy,savingPhotos==0,let i=index(id) else {
+        guard !busy,savingPhotos==0 else {
             error="Зачекайте, поки ScanFlow завершить обробку";return nil
         }
-        let original=documents[i]
-        guard original.pages.map(\.id)==expectedPages else {
-            error="Сторінки змінилися. Закрийте це вікно й оберіть межі ще раз.";return nil
-        }
-        guard let ranges=ScanPagePartition.ranges(pageCount:original.pages.count,after:boundaries),
-              ranges.count==titles.count else {
-            error="Перевірте межі та назви всіх частин";return nil
-        }
-        let occupied=documents.filter{$0.folderID==original.folderID && $0.id != id}.map(\.title)
-        guard let names=ScanPagePartition.uniqueTitles(titles,occupied:occupied) else {
-            error="Введіть різні непорожні назви. Вони не мають збігатися з іншими сканами в цій папці.";return nil
-        }
-        let parts=zip(ranges,names).enumerated().map { position, entry -> ScanDocument in
-            let (range,name)=entry
-            var part=original
-            if position != 0 {part.id=UUID();part.created=Date()}
-            part.title=name
-            part.pages=Array(original.pages[range])
-            part.nameConfirmed=true
-            part.candidates=NameFinder.candidates(part.pages.map(\.text).joined(separator:"\n"))
-            if name != original.title {
-                let prefix=original.title+"_"
-                if name.hasPrefix(prefix) {
-                    part.nameSuffix=ScanNaming.suffix([original.nameSuffix ?? "",String(name.dropFirst(prefix.count))].joined(separator:"_"))
-                } else {
-                    part.personName=nil;part.nameSuffix=nil
-                }
-            }
-            return part
-        }
-        // Keep the first document's ID. Save all new parts and the trimmed source
-        // in one atomic metadata write; Leaf originals, crops and OCR are unchanged.
-        var updated=documents
-        updated.replaceSubrange(i...i,with:parts)
-        do {try Disk.save(updated)}
-        catch {self.error=error.localizedDescription;return nil}
-        documents=updated;shareURLs=[];exportSummary=""
-        return parts.map(\.id)
+        do {
+            let result=try catalog.splitAtBoundaries(documents:documents,id:id,expectedPages:expectedPages,
+                                                     boundaries:boundaries,titles:titles)
+            documents=result.documents;shareURLs=[];exportSummary=""
+            return result.ids
+        } catch {self.error=error.localizedDescription;return nil}
     }
     func movePages(_ doc:UUID,from:IndexSet,to:Int) { guard !busy,let i=index(doc) else{return}; documents[i].pages.move(fromOffsets:from,toOffset:to);save() }
     func deleteDocument(_ id:UUID) {deleteDocuments([id])}
@@ -489,11 +502,12 @@ final class ScannerStore:ObservableObject {
         let previous=documents
         let removed=documents.filter{ids.contains($0.id)}
         documents.removeAll{ids.contains($0.id)}
-        do {try Disk.save(documents)}catch{documents=previous;self.error=error.localizedDescription;return}
+        do {try catalog.save(documents)}catch{documents=previous;self.error=error.localizedDescription;return}
+        shareURLs=[];exportSummary=""
         let kept=Set(documents.flatMap{doc in doc.pages.flatMap{[$0.original,$0.output]+[$0.originalPDF].compactMap{$0}}})
         let files=Set(removed.flatMap{doc in doc.pages.flatMap{[$0.original,$0.output]+[$0.originalPDF].compactMap{$0}}}).subtracting(kept)
         Task.detached(priority:.utility) {
-            for file in files where (file as NSString).lastPathComponent==file {
+            for file in files where ScanCatalog.isManagedMedia(file) {
                 try? FileManager.default.removeItem(at:Disk.url(file))
             }
         }
@@ -631,5 +645,44 @@ final class ScannerStore:ObservableObject {
                 }
             }.value
         } catch {self.error=error.localizedDescription;return []}
+    }
+}
+
+
+// Keep one PDFKit reader per import, isolated from the main actor. Read only
+// the protected copy that later supplies lossless PDF export.
+private actor ImportPDF {
+    private let pdf: PDFDocument
+    nonisolated let pageCount: Int
+
+    init(source: URL, destination: URL) throws {
+        let manager = FileManager.default
+        try manager.copyItem(at: source, to: destination)
+        do {
+            try manager.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: destination.path)
+            guard let document = PDFDocument(url: destination), !document.isLocked, document.pageCount > 0 else {
+                throw ScanError.message("PDF порожній, недоступний або захищений паролем")
+            }
+            pdf = document
+            pageCount = document.pageCount
+        } catch {
+            // This UUID copy has never been published to a scan.
+            try? manager.removeItem(at: destination)
+            throw error
+        }
+    }
+
+    func thumbnail(at index: Int) throws -> UIImage {
+        try autoreleasepool {
+            guard let page = pdf.page(at: index) else {
+                throw ScanError.message("Не вдалося відкрити сторінку PDF \(index + 1)")
+            }
+            let box = page.bounds(for: .mediaBox)
+            guard box.width.isFinite, box.height.isFinite, box.width > 0, box.height > 0 else {
+                throw ScanError.message("Некоректний розмір сторінки PDF \(index + 1)")
+            }
+            let scale = min(4, 2800 / max(box.width, box.height))
+            return page.thumbnail(of: CGSize(width: box.width * scale, height: box.height * scale), for: .mediaBox)
+        }
     }
 }

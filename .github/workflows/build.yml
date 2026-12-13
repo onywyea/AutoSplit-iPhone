@@ -64,7 +64,7 @@ jobs:
       - name: Check scanner core
         run: |
           python3 scripts/check_package.py
-          swiftc AutoSplit/Rules.swift AutoSplit/RimSeal.swift tests/main.swift -o core-tests
+          swiftc AutoSplit/Rules.swift AutoSplit/RimSeal.swift AutoSplit/Models.swift tests/main.swift -o core-tests
           ./core-tests
           swiftc AutoSplit/Rules.swift AutoSplit/StudioPresentation.swift tests/StudioPresentationTests.swift -o presentation-tests
           ./presentation-tests
@@ -110,8 +110,8 @@ jobs:
           assert info['UIFileSharingEnabled'] is True
           assert info['LSSupportsOpeningDocumentsInPlace'] is True
           assert info['CFBundleIdentifier'] == 'ua.autosplit.scanner'
-          assert info['CFBundleShortVersionString'] == '0.4.29'
-          assert info['CFBundleVersion'] == '52'
+          assert info['CFBundleShortVersionString'] == '0.4.30'
+          assert info['CFBundleVersion'] == '53'
           icons = info['CFBundleIcons']
           print('Compiled app icons:', icons)
           assert icons['CFBundlePrimaryIcon']['CFBundleIconName'] == 'ScanFlowAmber'
@@ -121,11 +121,11 @@ jobs:
           PYCODE
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/AutoSplit.app Payload/
-          zip -qr ScanFlow-0.4.29.ipa Payload
+          zip -qr ScanFlow-0.4.30.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: ScanFlow-0.4.29-build52
-          path: ScanFlow-0.4.29.ipa
+          name: ScanFlow-0.4.30-build53
+          path: ScanFlow-0.4.30.ipa
           retention-days: 7
 
   preview:
@@ -193,6 +193,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ScanFlow-0.4.29-design-preview
+          name: ScanFlow-0.4.30-design-preview
           path: design-preview/
           retention-days: 7

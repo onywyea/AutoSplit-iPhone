@@ -300,7 +300,7 @@ final class CameraEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
     }
     func shoot(automatic:Bool=false) {
         queue.async {
-            guard self.configured,self.session.isRunning,!self.capturing,!self.processingNow,Date()>=self.captureAllowedAfter else { return }
+            guard self.runningWanted,self.configured,self.session.isRunning,!self.capturing,!self.processingNow,Date()>=self.captureAllowedAfter else { return }
             self.processingLock.lock()
             let recent=Date().timeIntervalSince(self.qualityReadyAt)<0.6
             let checkedPosition=self.readyLensPosition,checkedDeviceID=self.readyDeviceID
@@ -339,30 +339,11 @@ final class CameraEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
         }
     }
     func photoOutput(_ output:AVCapturePhotoOutput,didFinishProcessingPhoto photo:AVCapturePhoto,error:Error?) {
-        defer {
-            pauseDetectionAfterShot(markCaptured:false)
-            queue.async {
-                if !self.seriesFocus {
-                    if let device=self.camera,device.isFocusModeSupported(.continuousAutoFocus) {
-                        do {try device.lockForConfiguration();device.focusMode = .continuousAutoFocus;device.unlockForConfiguration()}
-                        catch {DispatchQueue.main.async {self.message="Торкніться документа, щоб повторити фокусування"}}
-                    }
-                    self.processingLock.lock();self.qualityReadyAt = .distantPast;self.processingLock.unlock()
-                    self.frames.async {self.qualityHold.reset()}
-                }
-                // In series mode keep the actual hardware lock, not just the icon.
-                let locked=self.camera?.focusMode == .locked && self.camera?.isAdjustingFocus == false
-                self.capturing=false
-                if let ready=self.pendingClose {
-                    self.pendingClose=nil
-                    DispatchQueue.main.async {ready()}
-                }
-                DispatchQueue.main.async {self.focusLocked=locked;self.focusReady=locked;self.focusStatus=locked ? "Фокус серії зафіксовано":"Перевіряю фокус…"}
-            }
-            DispatchQueue.main.async { self.shooting=false }
-        }
         if let error { DispatchQueue.main.async { self.message=error.localizedDescription }; return }
-        guard let bytes=photo.fileDataRepresentation(),let image=UIImage(data:bytes) else { return }
+        guard let bytes=photo.fileDataRepresentation(),let image=UIImage(data:bytes) else {
+            DispatchQueue.main.async {self.message="Не вдалося прочитати кадр. Спробуйте ще раз."}
+            return
+        }
         var fired:Bool?=photo.resolvedSettings.isFlashEnabled ? nil:false
         if let source=CGImageSourceCreateWithData(bytes as CFData,nil),
            let properties=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
@@ -374,6 +355,33 @@ final class CameraEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
         let resolution=String(format:"Знято %.1f Мп · %d×%d",megapixels,dimensions.width,dimensions.height)
         DispatchQueue.main.async { self.resolutionStatus=resolution;self.lastFlashFired=actualFlash; self.captured?(image,bytes)
         }
+    }
+    // A failed exposure can skip didFinishProcessingPhoto. The terminal
+    // callback runs for both outcomes, after any image has been sent to main.
+    func photoOutput(_ output: AVCapturePhotoOutput,
+                     didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
+                     error: Error?) {
+        if let error {DispatchQueue.main.async {self.message=error.localizedDescription}}
+        pauseDetectionAfterShot(markCaptured:false)
+        queue.async {
+            if !self.seriesFocus {
+                if let device=self.camera,device.isFocusModeSupported(.continuousAutoFocus) {
+                    do {try device.lockForConfiguration();device.focusMode = .continuousAutoFocus;device.unlockForConfiguration()}
+                    catch {DispatchQueue.main.async {self.message="Торкніться документа, щоб повторити фокусування"}}
+                }
+                self.processingLock.lock();self.qualityReadyAt = .distantPast;self.processingLock.unlock()
+                self.frames.async {self.qualityHold.reset()}
+            }
+            // In series mode keep the actual hardware lock, not just the icon.
+            let locked=self.camera?.focusMode == .locked && self.camera?.isAdjustingFocus == false
+            self.capturing=false
+            if let ready=self.pendingClose {
+                self.pendingClose=nil
+                DispatchQueue.main.async {ready()}
+            }
+            DispatchQueue.main.async {self.focusLocked=locked;self.focusReady=locked;self.focusStatus=locked ? "Фокус серії зафіксовано":"Перевіряю фокус…"}
+        }
+        DispatchQueue.main.async { self.shooting=false }
     }
     private func frameSignature(_ buffer:CVPixelBuffer)->[UInt8] {
         let input=CIImage(cvPixelBuffer:buffer)

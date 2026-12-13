@@ -138,14 +138,18 @@ struct DocumentView:View {
     private func cameraDismissed() {if !pages.isEmpty {Task {await store.analyze(documentID)}}}
     private func importFilesResult(_ result:Result<[URL],Error>) {
         switch result {
-        case .success(let urls):Task {await store.importFiles(urls,to:documentID);await store.analyze(documentID)}
+        case .success(let urls):Task {if await store.importFiles(urls,to:documentID) {await store.analyze(documentID)}}
         case .failure(let error):store.error=error.localizedDescription
         }
     }
     private func importSelectedPhotos(_ items:[PhotosPickerItem]) {
         guard !items.isEmpty else {return}
         importingPhotos=true
-        Task {await store.importGallery(items,to:documentID);photoItems=[];importingPhotos=false;await store.analyze(documentID)}
+        Task {
+            let complete=await store.importGallery(items,to:documentID)
+            photoItems=[];importingPhotos=false
+            if complete {await store.analyze(documentID)}
+        }
     }
     private var studioDocument: some View {
         ScrollView {
