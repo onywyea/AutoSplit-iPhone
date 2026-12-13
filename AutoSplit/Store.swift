@@ -437,6 +437,51 @@ final class ScannerStore:ObservableObject {
         shareURLs=[];exportSummary=""
         return child.id
     }
+    @discardableResult
+    func splitAtBoundaries(_ id:UUID,expectedPages:[UUID],boundaries:Set<Int>,titles:[String])->[UUID]? {
+        error=nil
+        guard !busy,savingPhotos==0,let i=index(id) else {
+            error="Зачекайте, поки ScanFlow завершить обробку";return nil
+        }
+        let original=documents[i]
+        guard original.pages.map(\.id)==expectedPages else {
+            error="Сторінки змінилися. Закрийте це вікно й оберіть межі ще раз.";return nil
+        }
+        guard let ranges=ScanPagePartition.ranges(pageCount:original.pages.count,after:boundaries),
+              ranges.count==titles.count else {
+            error="Перевірте межі та назви всіх частин";return nil
+        }
+        let occupied=documents.filter{$0.folderID==original.folderID && $0.id != id}.map(\.title)
+        guard let names=ScanPagePartition.uniqueTitles(titles,occupied:occupied) else {
+            error="Введіть різні непорожні назви. Вони не мають збігатися з іншими сканами в цій папці.";return nil
+        }
+        let parts=zip(ranges,names).enumerated().map { position, entry -> ScanDocument in
+            let (range,name)=entry
+            var part=original
+            if position != 0 {part.id=UUID();part.created=Date()}
+            part.title=name
+            part.pages=Array(original.pages[range])
+            part.nameConfirmed=true
+            part.candidates=NameFinder.candidates(part.pages.map(\.text).joined(separator:"\n"))
+            if name != original.title {
+                let prefix=original.title+"_"
+                if name.hasPrefix(prefix) {
+                    part.nameSuffix=ScanNaming.suffix([original.nameSuffix ?? "",String(name.dropFirst(prefix.count))].joined(separator:"_"))
+                } else {
+                    part.personName=nil;part.nameSuffix=nil
+                }
+            }
+            return part
+        }
+        // Keep the first document's ID. Save all new parts and the trimmed source
+        // in one atomic metadata write; Leaf originals, crops and OCR are unchanged.
+        var updated=documents
+        updated.replaceSubrange(i...i,with:parts)
+        do {try Disk.save(updated)}
+        catch {self.error=error.localizedDescription;return nil}
+        documents=updated;shareURLs=[];exportSummary=""
+        return parts.map(\.id)
+    }
     func movePages(_ doc:UUID,from:IndexSet,to:Int) { guard !busy,let i=index(doc) else{return}; documents[i].pages.move(fromOffsets:from,toOffset:to);save() }
     func deleteDocument(_ id:UUID) {deleteDocuments([id])}
     func deleteDocuments(_ ids:Set<UUID>) {

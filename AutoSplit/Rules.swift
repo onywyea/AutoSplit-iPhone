@@ -1149,6 +1149,22 @@ enum ScanNaming {
 
 
 enum ScanPagePartition {
+    static func ranges(pageCount:Int,after boundaries:Set<Int>)->[Range<Int>]? {
+        guard pageCount>1,!boundaries.isEmpty,
+              boundaries.allSatisfy({$0>0 && $0<pageCount}) else{return nil}
+        let edges=[0]+boundaries.sorted()+[pageCount]
+        return zip(edges,edges.dropFirst()).map {$0.0..<$0.1}
+    }
+    static func uniqueTitles(_ requested:[String],occupied:[String])->[String]? {
+        let names=requested.map {$0.trimmingCharacters(in:.whitespacesAndNewlines)}
+        guard names.allSatisfy({!$0.isEmpty && $0.rangeOfCharacter(from:.controlCharacters)==nil}) else{return nil}
+        func key(_ name:String)->String {
+            NameFinder.safeName(name).precomposedStringWithCanonicalMapping.lowercased()
+        }
+        var used=Set(occupied.map(key))
+        for name in names where !used.insert(key(name)).inserted {return nil}
+        return names
+    }
     static func idsAfterBoundary<Page>(_ pages:[Page],keep count:Int,id:KeyPath<Page,UUID>)->Set<UUID>? {
         guard count>0,count<pages.count else{return nil}
         return Set(pages.dropFirst(count).map { $0[keyPath:id] })
