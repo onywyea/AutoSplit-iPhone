@@ -85,8 +85,12 @@ jobs:
               assert z.read('Завдання.txt').decode() == 'КОМПЛЕКТ-975'
           PYCODE
       - name: Generate Xcode project
+        timeout-minutes: 5
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
         run: |
-          brew install xcodegen
+          command -v xcodegen || brew install xcodegen
           xcodegen generate
           python3 scripts/verify_icon_project.py
       - name: Build unsigned device app
