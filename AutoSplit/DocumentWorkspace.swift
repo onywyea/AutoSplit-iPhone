@@ -25,6 +25,9 @@ struct DocumentView:View {
     @State private var selecting=false
     @State private var splitting=false
     @State private var splitNaming=false
+    @State private var splitPickingBoundary=false
+    @State private var splitBoundary:Int?
+    @State private var splitManualRequested=false
     @State private var splitSuffix=""
     @State private var splitError:String?
     @State private var splitResult:UUID?
@@ -72,9 +75,7 @@ struct DocumentView:View {
             .sheet(isPresented:$styling) {DocumentStyleSheet(documentID:documentID,pageIDs:styleTargets)}
             .sheet(isPresented:$handoff) {HandoffView(ids:[documentID])}
             .sheet(isPresented:$originals) {OriginalsExportSheet(documentID:documentID)}
-            .sheet(isPresented:$splitNaming,onDismiss:{
-                if splitResult != nil {splitComplete=true}
-            }) {splitNameSheet}
+            .sheet(isPresented:$splitNaming,onDismiss:splitSheetDismissed) {splitSheet}
     }
     private var mediaScreen:some View {
         navigationScreen
@@ -232,6 +233,13 @@ struct DocumentView:View {
                 Label("Експорт PDF", systemImage: "arrow.up.right")
                     .font(.headline).frame(maxWidth: .infinity, minHeight: 52)
             }.buttonStyle(.plain).disabled(blocked)
+            Divider()
+            Button(action:openSplitPicker) {
+                Label("Розділити скан",systemImage:"scissors")
+                    .font(.headline).frame(maxWidth:.infinity,minHeight:52)
+                    .contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(blocked || pages.count<2)
+                .opacity(blocked || pages.count<2 ? 0.45:1)
         }
         .padding(.horizontal, 16)
         .background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 25))
@@ -327,6 +335,7 @@ struct DocumentView:View {
                 if splitting {
                     Button {
                         splitSuffix="";splitError=nil;splitResult=nil;splitNaming=true
+                        splitBoundary=nil;splitPickingBoundary=false
                     } label:{
                         Label("Відокремити · \(selected.count)",systemImage:"scissors")
                             .frame(maxWidth:.infinity,minHeight:44)
@@ -357,13 +366,88 @@ struct DocumentView:View {
             if store.error==nil && !store.shareURLs.isEmpty {quickSharing=true}
         }
     }
-    private var splitNameSheet:some View {
+    private func openSplitPicker() {
+        guard !blocked,pages.count>1 else{return}
+        ordering=false;selecting=false;splitting=false;selected=[];filter=0
+        splitSuffix="";splitError=nil;splitResult=nil
+        splitBoundary=nil;splitManualRequested=false
+        splitPickingBoundary=true;splitNaming=true
+    }
+    private func splitSheetDismissed() {
+        if splitManualRequested {
+            splitManualRequested=false
+            selecting=true;splitting=true;selected=[];filter=0
+        } else if splitResult != nil {splitComplete=true}
+    }
+    private var splitSheet:some View {
         NavigationStack {
+            if splitPickingBoundary {splitBoundaryPicker}
+            else {splitNameForm}
+        }
+    }
+    private var splitBoundaryPicker:some View {
+        ScrollView {
+            LazyVStack(spacing:8) {
+                Text("Натисніть на межу між сторінками. Усе після неї переміститься в новий скан.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                    .frame(maxWidth:.infinity,alignment:.leading).padding(.bottom,8)
+                ForEach(Array(pages.enumerated()),id:\.element.id) { index,page in
+                    splitBoundaryPage(page,number:index+1)
+                    if index+1<pages.count {splitBoundaryButton(after:index+1)}
+                }
+            }.padding(16)
+        }.navigationTitle("Розділити скан").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement:.cancellationAction){Button("Скасувати"){splitNaming=false}}
+            }
+            .safeAreaInset(edge:.bottom) {
+                Button {
+                    splitManualRequested=true;splitNaming=false
+                } label:{
+                    Label("Вибрати окремі сторінки",systemImage:"checkmark.circle")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth:.infinity,minHeight:44)
+                }.scanSecondaryButton().padding(.horizontal,16).padding(.vertical,6)
+                    .background(.regularMaterial)
+            }
+    }
+    private func splitBoundaryPage(_ page:Leaf,number:Int)->some View {
+        HStack(spacing:12) {
+            Thumb(file:page.output).frame(width:46,height:62)
+                .background(.white,in:RoundedRectangle(cornerRadius:5))
+                .clipShape(RoundedRectangle(cornerRadius:5)).accessibilityHidden(true)
+            Text("Сторінка \(number)").font(.subheadline.weight(.semibold))
+            Spacer(minLength:0)
+        }.padding(8).scanCard(radius:14)
+    }
+    private func splitBoundaryButton(after keptCount:Int)->some View {
+        Button {
+            guard let ids=ScanPagePartition.idsAfterBoundary(pages,keep:keptCount,id:\.id) else{return}
+            selected=ids;splitBoundary=keptCount;splitError=nil;splitPickingBoundary=false
+        } label:{
+            HStack(spacing:10) {
+                Rectangle().frame(height:1).opacity(0.45)
+                Label("Розділити тут",systemImage:"scissors").fixedSize(horizontal:true,vertical:false)
+                Rectangle().frame(height:1).opacity(0.45)
+            }.font(.footnote.weight(.semibold)).foregroundStyle(Color.accent)
+                .frame(maxWidth:.infinity,minHeight:44).contentShape(Rectangle())
+        }.buttonStyle(.plain).disabled(blocked)
+            .accessibilityLabel("Розділити після сторінки \(keptCount)")
+    }
+    private var splitNameForm:some View {
             Form {
                 Section("Додаток до назви") {
                     TextField("Наприклад, дружина",text:$splitSuffix)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .onChange(of:splitSuffix) {_,_ in splitError=nil}
+                }
+                if let splitBoundary {
+                    Section("Межа поділу") {
+                        Text("У цьому скані: 1–\(splitBoundary). У новому: \(splitBoundary+1)–\(pages.count).")
+                        Button("Змінити межу") {
+                            selected=[];self.splitBoundary=nil;splitError=nil;splitPickingBoundary=true
+                        }
+                    }
                 }
                 Section("Новий скан") {
                     Text(splitPreview ?? "Введіть додаток до назви")
@@ -379,7 +463,6 @@ struct DocumentView:View {
                             .disabled(splitPreview==nil || blocked || selected.isEmpty || selected.count>=pages.count)
                     }
                 }
-        }
     }
     private var splitPreview:String? {doc.flatMap {ScanNaming.splitTitle($0.title,suffix:splitSuffix)}}
     private func commitSplit() {
@@ -404,9 +487,8 @@ struct DocumentView:View {
                     selected = []
                 }.disabled(pages.isEmpty)
             }
-            Button("Розділити скан",systemImage:"scissors") {
-                ordering=false;filter=0;selecting=true;splitting=true;selected=[]
-            }.disabled(pages.count<2)
+            Button("Розділити скан",systemImage:"scissors",action:openSplitPicker)
+                .disabled(pages.count<2)
             Button {exporting=true} label:{Label("Розмір / стиснення PDF",systemImage:"doc.zipper")}
             Button {styleTargets=nil;styling=true} label:{Label("Стиль усіх сторінок",systemImage:"slider.horizontal.3")}
             Button(ordering ? "Завершити порядок":"Змінити порядок",systemImage:"arrow.up.arrow.down") {ordering.toggle();selecting=false;splitting=false;selected=[]}

@@ -650,3 +650,14 @@ check(ScanPagePartition.split(splitFixture,selecting:[],id:\.id)==nil,"cannot sp
 check(ScanPagePartition.split(splitFixture,selecting:Set(splitFixture.map(\.id)),id:\.id)==nil,"cannot move every page")
 check(ScanPagePartition.split(splitFixture,selecting:[splitFixture[1].id,UUID()],id:\.id)==nil,"cannot split a stale selection")
 print("Scan split checks passed")
+
+let afterSecond=ScanPagePartition.idsAfterBoundary(splitFixture,keep:2,id:\.id)
+check(afterSecond==Set(splitFixture.dropFirst(2).map(\.id)),"one boundary selects all pages after it")
+let boundaryParts=afterSecond.flatMap {ScanPagePartition.split(splitFixture,selecting:$0,id:\.id)}
+check(boundaryParts?.remaining.map(\.id)==Array(splitFixture.prefix(2).map(\.id)),"pages before the boundary stay in the old scan")
+check(boundaryParts?.moved.map(\.id)==Array(splitFixture.dropFirst(2).map(\.id)),"pages after the boundary move in order")
+check(ScanPagePartition.idsAfterBoundary(splitFixture,keep:0,id:\.id)==nil,"boundary before first page is rejected")
+check(ScanPagePartition.idsAfterBoundary(splitFixture,keep:5,id:\.id)==nil,"boundary after last page is rejected")
+check(ScanPagePartition.idsAfterBoundary(Array(splitFixture.prefix(1)),keep:1,id:\.id)==nil,"single-page scan cannot be split")
+check(ScanPagePartition.idsAfterBoundary(splitFixture,keep:4,id:\.id)==[splitFixture[4].id],"boundary before last page moves only that page")
+print("Scan boundary checks passed")

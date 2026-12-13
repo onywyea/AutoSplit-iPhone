@@ -1149,6 +1149,10 @@ enum ScanNaming {
 
 
 enum ScanPagePartition {
+    static func idsAfterBoundary<Page>(_ pages:[Page],keep count:Int,id:KeyPath<Page,UUID>)->Set<UUID>? {
+        guard count>0,count<pages.count else{return nil}
+        return Set(pages.dropFirst(count).map { $0[keyPath:id] })
+    }
     static func split<Page>(_ pages:[Page], selecting ids:Set<UUID>, id:KeyPath<Page,UUID>)
         -> (remaining:[Page], moved:[Page])? {
         guard !ids.isEmpty,ids.count<pages.count else{return nil}
