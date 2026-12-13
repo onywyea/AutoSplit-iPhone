@@ -23,6 +23,13 @@ struct DocumentView:View {
     @State private var deletingDocument=false
     @State private var deletingPages=false
     @State private var selecting=false
+    @State private var splitting=false
+    @State private var splitNaming=false
+    @State private var splitSuffix=""
+    @State private var splitError:String?
+    @State private var splitResult:UUID?
+    @State private var splitComplete=false
+    @State private var showSplitScan=false
     @State private var selected:Set<UUID>=[]
     @State private var styleTargets:Set<UUID>?
     @State private var filter=0
@@ -45,6 +52,10 @@ struct DocumentView:View {
     }
     private var confirmationScreen:some View {
         sheetScreen
+            .alert("Новий скан створено",isPresented:$splitComplete) {
+                Button("Відкрити новий скан") {showSplitScan=true}
+                Button("Залишитися",role:.cancel) {}
+            } message:{Text(store.document(splitResult ?? documentID)?.title ?? "")}
             .confirmationDialog(deletePagesTitle,isPresented:$deletingPages,titleVisibility:.visible) {
                 Button("Видалити сторінки",role:.destructive) {removed=store.deletePages(documentID,ids:selected);selected=[]}
             } message:{Text("Цю дію можна скасувати кнопкою під сторінками.")}
@@ -61,10 +72,13 @@ struct DocumentView:View {
             .sheet(isPresented:$styling) {DocumentStyleSheet(documentID:documentID,pageIDs:styleTargets)}
             .sheet(isPresented:$handoff) {HandoffView(ids:[documentID])}
             .sheet(isPresented:$originals) {OriginalsExportSheet(documentID:documentID)}
+            .sheet(isPresented:$splitNaming,onDismiss:{
+                if splitResult != nil {splitComplete=true}
+            }) {splitNameSheet}
     }
     private var mediaScreen:some View {
         navigationScreen
-            .fullScreenCover(isPresented:$capturing,onDismiss:cameraDismissed) {CaptureView(documentID:documentID)}
+            .fullScreenCover(isPresented:$capturing,onDismiss:cameraDismissed) {CaptureView(documentID:documentID,close:{capturing=false})}
             .fileImporter(isPresented:$importing,allowedContentTypes:[.pdf,.image],allowsMultipleSelection:true,onCompletion:importFilesResult)
             .photosPicker(isPresented:$photoPicker,selection:$photoItems,selectionBehavior:.ordered,matching:.images)
             .onChange(of:photoItems) {_,items in importSelectedPhotos(items)}
@@ -74,6 +88,9 @@ struct DocumentView:View {
             .navigationTitle(studio ? (doc?.title ?? "Комплект") : "Документ").navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.automatic, for: .navigationBar)
             .toolbar {workspaceToolbar}
+            .navigationDestination(isPresented:$showSplitScan) {
+                if let splitResult {DocumentView(documentID:splitResult)}
+            }
             .task(id:documentID) {await openDocument()}
             .onChange(of:pages.map(\.id)) {_,ids in selected.formIntersection(Set(ids))}
     }
@@ -100,7 +117,9 @@ struct DocumentView:View {
             if studio && !selecting && !ordering {
                 Button("Експорт PDF") {exporting = true}.disabled(blocked || pages.isEmpty)
             } else {
-                Button(selecting ? "Готово":"Вибрати") {selecting.toggle();selected=[];ordering=false}.disabled(blocked || pages.isEmpty)
+                Button(selecting ? (splitting ? "Скасувати":"Готово"):"Вибрати") {
+                    selecting.toggle();selected=[];ordering=false;splitting=false;filter=0
+                }.disabled(!selecting && (blocked || pages.isEmpty))
             }
         }
         ToolbarItem(placement:.topBarTrailing) {documentMenu}
@@ -112,7 +131,7 @@ struct DocumentView:View {
         if pages.contains(where:{!$0.ocrReady}) {await store.analyze(documentID)}
         else {store.refreshNames(documentID)}
     }
-    private func cameraDismissed() {Task {await store.analyze(documentID)}}
+    private func cameraDismissed() {if !pages.isEmpty {Task {await store.analyze(documentID)}}}
     private func importFilesResult(_ result:Result<[URL],Error>) {
         switch result {
         case .success(let urls):Task {await store.importFiles(urls,to:documentID);await store.analyze(documentID)}
@@ -240,7 +259,10 @@ struct DocumentView:View {
                 if pages.isEmpty {
                     ContentUnavailableView("Додайте першу сторінку",systemImage:"doc.viewfinder",description:Text("Скануйте серією або імпортуйте фото та PDF."))
                 } else {
-                    WorkspaceFilters(selection:$filter)
+                    if splitting {
+                        Text("Виберіть сторінки для нового скану. Решта залишиться тут.")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    } else {WorkspaceFilters(selection:$filter)}
                     if !issues.isEmpty && !selecting {
                         NavigationLink {PageBrowser(documentID:documentID,initialPageID:issues[0].id)} label:{
                             Label("Уточнити за бажанням",systemImage:"viewfinder").font(.subheadline.weight(.semibold)).frame(maxWidth:.infinity,minHeight:44)
@@ -250,7 +272,9 @@ struct DocumentView:View {
                         HStack {
                             Text("Вибрано: \(selected.count)").font(.subheadline)
                             Spacer()
-                            Button("Видимі") {selected.formUnion(shown.map(\.id))}.frame(minHeight:44)
+                            if !splitting {
+                                Button("Видимі") {selected.formUnion(shown.map(\.id))}.frame(minHeight:44)
+                            }
                         }
                     }
                     if shown.isEmpty {ContentUnavailableView("Немає сторінок у цьому фільтрі",systemImage:"checkmark.circle")}
@@ -300,7 +324,14 @@ struct DocumentView:View {
             }
             ScanControls {
             HStack(spacing:12) {
-                if selecting {
+                if splitting {
+                    Button {
+                        splitSuffix="";splitError=nil;splitResult=nil;splitNaming=true
+                    } label:{
+                        Label("Відокремити · \(selected.count)",systemImage:"scissors")
+                            .frame(maxWidth:.infinity,minHeight:44)
+                    }.scanPrimaryButton().disabled(selected.isEmpty || selected.count>=pages.count)
+                } else if selecting {
                     Button(role:.destructive) {deletingPages=true} label:{Label("Видалити",systemImage:"trash").foregroundStyle(.red)}.scanSecondaryButton().disabled(selected.isEmpty || blocked)
                     Spacer(minLength:0)
                     Button {styleTargets=selected;styling=true} label:{Label("Стиль · \(selected.count)",systemImage:"slider.horizontal.3")}.scanSecondaryButton().disabled(selected.isEmpty || blocked)
@@ -310,7 +341,10 @@ struct DocumentView:View {
                         Button {capturing=true} label:{Label("Камера",systemImage:"camera")}
                         Button {photoPicker=true} label:{Label("Фото з галереї",systemImage:"photo.on.rectangle")}
                         Button {importing=true} label:{Label("PDF або фото з Файлів",systemImage:"folder")}
-                    } label:{Label("Додати",systemImage:"plus").frame(maxWidth:.infinity,minHeight:44)}.scanPrimaryButton()
+                    } label:{
+                        Label("Додати",systemImage:"plus")
+                            .frame(maxWidth:.infinity,minHeight:44).scanPrimarySurface()
+                    }.buttonStyle(.plain)
                     Button {savePDF()} label:{Image(systemName:"square.and.arrow.up").frame(width:44,height:44)}.scanSecondaryButton().disabled(pages.isEmpty).accessibilityLabel("Експорт PDF")
                 }
             }.font(.subheadline.weight(.semibold)).padding(.vertical,6).disabled(blocked)
@@ -322,6 +356,40 @@ struct DocumentView:View {
             await store.export([documentID])
             if store.error==nil && !store.shareURLs.isEmpty {quickSharing=true}
         }
+    }
+    private var splitNameSheet:some View {
+        NavigationStack {
+            Form {
+                Section("Додаток до назви") {
+                    TextField("Наприклад, дружина",text:$splitSuffix)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .onChange(of:splitSuffix) {_,_ in splitError=nil}
+                }
+                Section("Новий скан") {
+                    Text(splitPreview ?? "Введіть додаток до назви")
+                    Text("Переміститься сторінок: \(selected.count). Залишиться: \(pages.count-selected.count).")
+                        .foregroundStyle(.secondary)
+                }
+                if let splitError {Text(splitError).foregroundStyle(.red)}
+            }.navigationTitle("Розділити скан").navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement:.cancellationAction){Button("Скасувати"){splitNaming=false}}
+                    ToolbarItem(placement:.confirmationAction){
+                        Button("Створити скан",action:commitSplit)
+                            .disabled(splitPreview==nil || blocked || selected.isEmpty || selected.count>=pages.count)
+                    }
+                }
+        }
+    }
+    private var splitPreview:String? {doc.flatMap {ScanNaming.splitTitle($0.title,suffix:splitSuffix)}}
+    private func commitSplit() {
+        guard let result=store.splitPages(documentID,ids:selected,suffix:splitSuffix) else {
+            splitError=store.error
+            store.error=nil
+            return
+        }
+        splitResult=result
+        splitting=false;selecting=false;selected=[];splitNaming=false
     }
     private var documentMenu:some View {
         Menu {
@@ -336,9 +404,12 @@ struct DocumentView:View {
                     selected = []
                 }.disabled(pages.isEmpty)
             }
+            Button("Розділити скан",systemImage:"scissors") {
+                ordering=false;filter=0;selecting=true;splitting=true;selected=[]
+            }.disabled(pages.count<2)
             Button {exporting=true} label:{Label("Розмір / стиснення PDF",systemImage:"doc.zipper")}
             Button {styleTargets=nil;styling=true} label:{Label("Стиль усіх сторінок",systemImage:"slider.horizontal.3")}
-            Button(ordering ? "Завершити порядок":"Змінити порядок",systemImage:"arrow.up.arrow.down") {ordering.toggle();selecting=false;selected=[]}
+            Button(ordering ? "Завершити порядок":"Змінити порядок",systemImage:"arrow.up.arrow.down") {ordering.toggle();selecting=false;splitting=false;selected=[]}
             Button {naming=true} label:{Label("Перейменувати",systemImage:"pencil")}
             Button {Task{await store.analyze(documentID,force:true)}} label:{Label("Оновити розпізнавання",systemImage:"text.viewfinder")}
             Button {handoff=true} label:{Label("Підготувати для ChatGPT",systemImage:"sparkles")}

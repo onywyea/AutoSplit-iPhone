@@ -33,6 +33,7 @@ final class CameraEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
     @Published var preparing=false
     private var configured=false
     private var capturing=false
+    private var pendingClose:(()->Void)?
     private var lastTime=Date.distantPast
     private var tracker=CaptureStability()
     private var qualityHold=LensSettleHold()
@@ -198,7 +199,7 @@ final class CameraEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
     }
     func selectLens(_ id:String) {
         queue.async {
-            guard self.configured,self.session.isRunning,!self.capturing,!self.processingNow,
+            guard self.runningWanted,self.configured,self.session.isRunning,!self.capturing,!self.processingNow,
                   let device=self.lensDevices.first(where:{$0.uniqueID==id}),
                   let old=self.cameraInput,old.device.uniqueID != id else {return}
             self.processingLock.lock();self.changingLens=true;self.processingLock.unlock()
@@ -246,6 +247,14 @@ final class CameraEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
         DispatchQueue.main.async {self.preparing=value;if value {self.message="Визначення меж аркуша…"}}
     }
     func stop() { queue.async {self.runningWanted=false; if self.session.isRunning { self.session.stopRunning() } } }
+    // Serialize close with the shutter. A photo already taken still reaches the store.
+    func requestClose(_ ready:@escaping ()->Void) {
+        queue.async {
+            self.runningWanted=false
+            if self.capturing {self.pendingClose=ready}
+            else {DispatchQueue.main.async {ready()}}
+        }
+    }
     func setAuto(_ value:Bool) { frames.async { self.auto=value; self.tracker.resetStability() } }
     func toggleFlash() {
         queue.async {
@@ -344,6 +353,10 @@ final class CameraEngine: NSObject, ObservableObject, AVCapturePhotoCaptureDeleg
                 // In series mode keep the actual hardware lock, not just the icon.
                 let locked=self.camera?.focusMode == .locked && self.camera?.isAdjustingFocus == false
                 self.capturing=false
+                if let ready=self.pendingClose {
+                    self.pendingClose=nil
+                    DispatchQueue.main.async {ready()}
+                }
                 DispatchQueue.main.async {self.focusLocked=locked;self.focusReady=locked;self.focusStatus=locked ? "Фокус серії зафіксовано":"Перевіряю фокус…"}
             }
             DispatchQueue.main.async { self.shooting=false }
@@ -538,7 +551,6 @@ struct CameraLensPicker:View {
 }
 struct CaptureView:View {
     @EnvironmentObject var store:ScannerStore
-    @Environment(\.dismiss) private var dismiss
     @StateObject private var engine=CameraEngine()
     @StateObject private var level=CameraLevelModel()
     @Environment(\.scenePhase) private var scenePhase
@@ -547,10 +559,14 @@ struct CaptureView:View {
     @State private var auto=true
     @State private var settingsExpanded=false
     @State private var reviewing=false
+    @State private var closing=false
+    @State private var shutterDrained=false
+    @State private var savingCapture=false
     let documentID:UUID
+    let close:()->Void
     var pages:[Leaf] {store.document(documentID)?.pages ?? []}
     var count:Int {pages.count}
-    var waiting:Bool {store.savingPhotos>0 || engine.shooting || engine.preparing || engine.switchingLens}
+    var waiting:Bool {closing || store.savingPhotos>0 || engine.shooting || engine.preparing || engine.switchingLens}
     var body:some View {
         ZStack {
             // Full-screen camera: no inset document field, rounded frame or fixed dashed rectangle.
@@ -590,8 +606,8 @@ struct CaptureView:View {
                     Spacer()
                     Button {engine.shoot()} label:{Circle().fill(.white).frame(width:68,height:68).padding(6).overlay(Circle().stroke(.white,lineWidth:2))}.disabled(waiting).accessibilityLabel("Зняти сторінку")
                     Spacer()
-                    Button { dismiss() } label: {
-                        Text(store.savingPhotos > 0 ? "Зберігаю…" : "Готово")
+                    Button(action:requestClose) {
+                        Text(closing || store.savingPhotos > 0 ? "Зберігаю…" : "Готово")
                             .font(.headline).lineLimit(1).minimumScaleFactor(0.75)
                             .frame(width: 100, height: 68).contentShape(Capsule())
                             .modifier(StudioGlassCapsule())
@@ -614,11 +630,16 @@ struct CaptureView:View {
             visible=true
             if previousIdleTimer==nil {previousIdleTimer=UIApplication.shared.isIdleTimerDisabled}
             updateCameraActivity()
+            let saving=$savingCapture, drained=$shutterDrained, closing=$closing
+            let document=documentID, store=store, close=close
             engine.captured={ [weak engine] image,bytes in
                 engine?.setProcessing(true)
+                saving.wrappedValue=true
                 Task {
-                    await store.addImage(image,to:documentID,sourceKind:"camera",prepare:true,encodedOriginal:bytes)
+                    await store.addImage(image,to:document,sourceKind:"camera",prepare:true,encodedOriginal:bytes)
+                    saving.wrappedValue=false
                     engine?.setProcessing(false)
+                    if closing.wrappedValue && drained.wrappedValue {close()}
                 }
             }
         }
@@ -634,12 +655,23 @@ struct CaptureView:View {
         }
     }
 
+    private func requestClose() {
+        guard !closing else{return}
+        closing=true
+        engine.requestClose {
+            shutterDrained=true
+            finishCloseIfReady()
+        }
+    }
+    private func finishCloseIfReady() {
+        if closing && shutterDrained && !savingCapture {close()}
+    }
     private var cameraToolbar: some View {
         HStack(spacing: 12) {
-            Button { dismiss() } label: {
+            Button(action:requestClose) {
                 Image(systemName: "xmark").frame(width: 44, height: 44)
-                .modifier(StudioGlassCapsule())
-            }.disabled(waiting).accessibilityLabel("Закрити камеру")
+                    .modifier(StudioGlassCapsule()).contentShape(Rectangle())
+            }.disabled(closing).accessibilityLabel("Закрити камеру")
             Spacer(minLength: 0)
             HStack(spacing: 0) {
                 Button { auto.toggle() } label: {
@@ -687,7 +719,7 @@ struct CaptureView:View {
         .modifier(StudioGlassPanel()).padding(.horizontal, 20).allowsHitTesting(false)
     }
     private func updateCameraActivity() {
-        let active=visible && scenePhase == .active && !reviewing
+        let active=visible && scenePhase == .active && !reviewing && !closing
         UIApplication.shared.isIdleTimerDisabled=active ? true : (previousIdleTimer ?? false)
         if active {engine.start();level.start()}else{engine.stop();level.stop()}
     }

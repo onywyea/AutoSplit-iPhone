@@ -18,7 +18,7 @@ final class ScannerStore:ObservableObject {
             folders[i].colorID=FolderColor.next(used:folders.compactMap(\.colorID)).rawValue;recolored=true
         }
         if recolored {try Disk.saveFolders(folders)}
-        for i in documents.indices where NameFinder.plausiblePerson(documents[i].title) {
+        for i in documents.indices where !documents[i].nameConfirmed && NameFinder.plausiblePerson(documents[i].title) {
             documents[i].personName=documents[i].title
             documents[i].title=ScanNaming.compose(documents[i].title,suffix:documents[i].nameSuffix ?? "")
         } } catch { self.error="Не вдалося відкрити список сканів: \(error.localizedDescription)" } }
@@ -399,6 +399,43 @@ final class ScannerStore:ObservableObject {
             }
         }
         shareURLs=[];exportSummary="";refreshNames(id);save()
+    }
+    @discardableResult
+    func splitPages(_ id:UUID,ids:Set<UUID>,suffix:String)->UUID? {
+        error=nil
+        guard !busy,savingPhotos==0,let i=index(id) else {
+            error="Зачекайте, поки ScanFlow завершить обробку";return nil
+        }
+        let original=documents[i]
+        guard let parts=ScanPagePartition.split(original.pages,selecting:ids,id:\.id),
+              let title=ScanNaming.splitTitle(original.title,suffix:suffix) else {
+            error="Виберіть частину сторінок і введіть додаток до назви";return nil
+        }
+        guard !documents.contains(where:{
+            $0.folderID==original.folderID &&
+            NameFinder.safeName($0.title).caseInsensitiveCompare(NameFinder.safeName(title)) == .orderedSame
+        }) else {
+            error="Скан із такою назвою вже є в цій папці. Введіть інший додаток."
+            return nil
+        }
+
+        // Move the existing Leaf values, including originals, OCR and manual edits.
+        // Persist both changes together before publishing either document.
+        var child=original
+        child.id=UUID();child.created=Date();child.title=title;child.pages=parts.moved
+        child.nameSuffix=ScanNaming.suffix([original.nameSuffix ?? "",suffix].joined(separator:"_"))
+        child.nameConfirmed=true
+        child.candidates=NameFinder.candidates(child.pages.map(\.text).joined(separator:"\n"))
+        var updated=documents
+        updated[i].pages=parts.remaining
+        updated[i].nameConfirmed=true
+        updated[i].candidates=NameFinder.candidates(parts.remaining.map(\.text).joined(separator:"\n"))
+        updated.insert(child,at:0)
+        do {try Disk.save(updated)}
+        catch {self.error=error.localizedDescription;return nil}
+        documents=updated
+        shareURLs=[];exportSummary=""
+        return child.id
     }
     func movePages(_ doc:UUID,from:IndexSet,to:Int) { guard !busy,let i=index(doc) else{return}; documents[i].pages.move(fromOffsets:from,toOffset:to);save() }
     func deleteDocument(_ id:UUID) {deleteDocuments([id])}

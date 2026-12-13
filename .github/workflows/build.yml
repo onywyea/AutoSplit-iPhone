@@ -2,7 +2,7 @@ name: Build ScanFlow IPA
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, scanflow/page-split]
     paths: ["AutoSplit/**", "project.yml", "scripts/**", "tests/**", ".github/workflows/build.yml"]
 jobs:
   build:
@@ -106,8 +106,8 @@ jobs:
           assert info['UIFileSharingEnabled'] is True
           assert info['LSSupportsOpeningDocumentsInPlace'] is True
           assert info['CFBundleIdentifier'] == 'ua.autosplit.scanner'
-          assert info['CFBundleShortVersionString'] == '0.4.26'
-          assert info['CFBundleVersion'] == '48'
+          assert info['CFBundleShortVersionString'] == '0.4.27'
+          assert info['CFBundleVersion'] == '49'
           icons = info['CFBundleIcons']
           print('Compiled app icons:', icons)
           assert icons['CFBundlePrimaryIcon']['CFBundleIconName'] == 'ScanFlowAmber'
@@ -117,11 +117,11 @@ jobs:
           PYCODE
           mkdir -p Payload
           cp -R build/Build/Products/Release-iphoneos/AutoSplit.app Payload/
-          zip -qr ScanFlow-0.4.26.ipa Payload
+          zip -qr ScanFlow-0.4.27.ipa Payload
       - uses: actions/upload-artifact@v4
         with:
-          name: ScanFlow-0.4.26-build48
-          path: ScanFlow-0.4.26.ipa
+          name: ScanFlow-0.4.27-build49
+          path: ScanFlow-0.4.27.ipa
           retention-days: 7
 
   preview:
@@ -189,6 +189,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ScanFlow-0.4.26-design-preview
+          name: ScanFlow-0.4.27-design-preview
           path: design-preview/
           retention-days: 7

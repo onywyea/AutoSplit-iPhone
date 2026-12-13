@@ -635,3 +635,18 @@ check(previousSubject?.name.contains("ПКМУ")==false,"previous subject sugges
 check(ScanNameHistory.isPerson("Дяпкін_ДВ") && !ScanNameHistory.isPerson("Новий скан"),"short subject names qualify while generic titles do not")
 check(ScanNameHistory.previous([],before:Date(),excluding:UUID())==nil,"first scan has no invented subject suggestion")
 print("All \(passed) scanner checks including exact folder moves, colors, child names and previous subject suggestions passed")
+
+let splitBase="Тестовий_АБ_ПКМУ_168"
+check(ScanNaming.splitTitle(splitBase,suffix:" _дружина ")==splitBase+"_дружина","split retains exact base and adds suffix")
+check(ScanNaming.splitTitle("Тестовий скан із пробілами",suffix:"архів") == "Тестовий скан із пробілами_архів","split preserves spaces in original name")
+check(ScanNaming.splitTitle(splitBase,suffix:" /_ ")==nil,"split rejects empty suffix")
+struct SplitFixture { let id:UUID;let original:String;let text:String;let turns:Int }
+let splitFixture=(1...5).map {SplitFixture(id:UUID(),original:"original-\($0)",text:"OCR-\($0)",turns:$0%4)}
+let partition=ScanPagePartition.split(splitFixture,selecting:[splitFixture[4].id,splitFixture[1].id],id:\.id)
+check(partition?.moved.map(\.id)==[splitFixture[1].id,splitFixture[4].id],"moved pages keep original order")
+check(partition?.remaining.map(\.id)==[splitFixture[0].id,splitFixture[2].id,splitFixture[3].id],"remaining pages keep original order")
+check(partition?.moved.first?.original=="original-2" && partition?.moved.first?.text=="OCR-2" && partition?.moved.first?.turns==2,"split retains original, OCR and edits")
+check(ScanPagePartition.split(splitFixture,selecting:[],id:\.id)==nil,"cannot split empty selection")
+check(ScanPagePartition.split(splitFixture,selecting:Set(splitFixture.map(\.id)),id:\.id)==nil,"cannot move every page")
+check(ScanPagePartition.split(splitFixture,selecting:[splitFixture[1].id,UUID()],id:\.id)==nil,"cannot split a stale selection")
+print("Scan split checks passed")

@@ -1134,6 +1134,12 @@ enum ScanNaming {
     static func suffix(_ text:String)->String {
         text.split(whereSeparator:{$0.isWhitespace || $0=="_" || "/\\:*?\"<>|".contains($0)}).joined(separator:"_")
     }
+    static func splitTitle(_ original:String, suffix value:String)->String? {
+        let ending=suffix(value)
+        guard !original.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+              !ending.isEmpty else {return nil}
+        return original+"_"+ending
+    }
     static func compose(_ base:String,suffix value:String)->String {
         let name=shortName(base),ending=suffix(value)
         guard !name.isEmpty else{return ""}
@@ -1141,6 +1147,17 @@ enum ScanNaming {
     }
 }
 
+
+enum ScanPagePartition {
+    static func split<Page>(_ pages:[Page], selecting ids:Set<UUID>, id:KeyPath<Page,UUID>)
+        -> (remaining:[Page], moved:[Page])? {
+        guard !ids.isEmpty,ids.count<pages.count else{return nil}
+        let moved=pages.filter {ids.contains($0[keyPath:id])}
+        let remaining=pages.filter {!ids.contains($0[keyPath:id])}
+        guard moved.count==ids.count,!remaining.isEmpty else{return nil}
+        return (remaining,moved)
+    }
+}
 
 struct OrientationRegion {
     var x:Double;var y:Double;var width:Double;var height:Double

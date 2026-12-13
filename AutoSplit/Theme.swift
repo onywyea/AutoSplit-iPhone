@@ -66,14 +66,29 @@ struct ScanCard:ViewModifier {
 }
 struct ScanPillStyle:ButtonStyle {
     let prominent:Bool
-    @Environment(\.scanTheme) private var theme
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration:Configuration)->some View {
         configuration.label.font(.subheadline.weight(.semibold)).padding(.horizontal,16).frame(minHeight:44)
-            .foregroundStyle(prominent && theme == .system ? Color.white : (prominent ? Color.canvas : Color.primary))
-            .background(prominent ? Color.scanAction:Color.card,in:Capsule())
-            .overlay(Capsule().stroke(prominent ? Color.white.opacity(0.18):Color.scanOutline,lineWidth:1))
+            .modifier(ScanPillSurface(prominent:prominent))
             .opacity(enabled ? (configuration.isPressed ? 0.75:1):0.4)
+    }
+}
+// Keep the label and surface paired in every palette. Native prominent glass
+// can render a white fill (notably on Menu) while the label is forced white.
+private struct ScanPillSurface:ViewModifier {
+    let prominent:Bool
+    func body(content:Content)->some View {
+        content.foregroundStyle(prominent ? Color.white:Color.primary)
+            .background {
+                if prominent {
+                    Capsule().fill(Color(white:0.14))
+                        .overlay {Capsule().fill(Color.scanAction.opacity(0.22))}
+                } else {
+                    Capsule().fill(Color.card)
+                }
+            }
+            .overlay {Capsule().strokeBorder(prominent ? Color.white.opacity(0.24):Color.scanOutline,lineWidth:1).allowsHitTesting(false)}
+            .contentShape(Capsule())
     }
 }
 struct ScanButtonModifier:ViewModifier {
@@ -82,10 +97,10 @@ struct ScanButtonModifier:ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduced
     @ViewBuilder func body(content:Content)->some View {
         #if compiler(>=6.2)
-        if #available(iOS 26.0,*),!reduced {
-            if prominent && theme == .system {content.buttonStyle(.glassProminent).buttonBorderShape(.capsule).tint(Color.scanAction).foregroundStyle(.white).controlSize(.regular)}
-            else {content.buttonStyle(.glass).buttonBorderShape(.capsule).tint(theme == .system ? Color.scanAction : Color.primary).controlSize(.regular)}
-        } else {content.buttonStyle(ScanPillStyle(prominent:prominent))}
+        if prominent {content.buttonStyle(ScanPillStyle(prominent:true))}
+        else if #available(iOS 26.0,*),!reduced {
+            content.buttonStyle(.glass).buttonBorderShape(.capsule).tint(theme == .system ? Color.scanAction : Color.primary).controlSize(.regular)
+        } else {content.buttonStyle(ScanPillStyle(prominent:false))}
         #else
         content.buttonStyle(ScanPillStyle(prominent:prominent))
         #endif
@@ -105,6 +120,7 @@ struct ScanControls<Content:View>:View {
     }
 }
 extension View {
+    func scanPrimarySurface()->some View {modifier(ScanPillSurface(prominent:true))}
     func scanPrimaryButton()->some View {modifier(ScanButtonModifier(prominent:true))}
     func scanSecondaryButton()->some View {modifier(ScanButtonModifier(prominent:false))}
     func scanCard(radius:CGFloat=22)->some View {modifier(ScanCard(radius:radius))}
